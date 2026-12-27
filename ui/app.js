@@ -10,6 +10,9 @@ const TYPE_LABELS = {
   handoff: "Passagem de tarefa",
 };
 
+const GROUPS = new Set(["all", "devs", "revisor"]);
+const AGENT_ID = /^[a-z]+-\d+$/;
+
 const $ = (id) => document.getElementById(id);
 
 const state = {
@@ -25,13 +28,11 @@ const state = {
   newIds: new Set(),
   lastUpdate: null,
   failed: false,
+  previousHash: "",
 };
 
-const nodes = new Map();
 const bubbles = new Map();
-
-const BROADCAST = new Set(["all", "devs", "revisor"]);
-let lastChat = "";
+const items = new Map();
 
 const dateFormat = new Intl.DateTimeFormat("pt-BR", {
   day: "2-digit",
@@ -48,6 +49,9 @@ const clockFormat = new Intl.DateTimeFormat("pt-BR", {
   minute: "2-digit",
   second: "2-digit",
 });
+
+const shortTime = new Intl.DateTimeFormat("pt-BR", { hour: "2-digit", minute: "2-digit" });
+const shortDay = new Intl.DateTimeFormat("pt-BR", { day: "2-digit", month: "2-digit" });
 
 function el(tag, props = {}, ...children) {
   const node = document.createElement(tag);
@@ -75,12 +79,19 @@ function formatDate(value) {
   return date ? dateFormat.format(date) : String(value);
 }
 
-function timeEl(value) {
+function formatShort(value) {
+  const date = parseUtc(value);
+  if (!date) return String(value);
+  const today = new Date().toDateString() === date.toDateString();
+  return today ? shortTime.format(date) : `${shortDay.format(date)} ${shortTime.format(date)}`;
+}
+
+function timeEl(value, short = false) {
   const date = parseUtc(value);
   return el("time", {
     datetime: date ? date.toISOString() : String(value),
-    title: `${value} UTC`,
-    text: formatDate(value),
+    title: short ? formatDate(value) : `${value} UTC`,
+    text: short ? formatShort(value) : formatDate(value),
   });
 }
 
@@ -92,54 +103,64 @@ function plural(n, one, many) {
   return `${n} ${n === 1 ? one : many}`;
 }
 
-function currentThread() {
-  const match = /^#issue\/(-?\d+)$/.exec(location.hash);
-  return match ? Number(match[1]) : null;
+function colorOf(name) {
+  let hash = 0;
+  for (const ch of name) hash = (hash * 31 + ch.codePointAt(0)) % 997;
+  return `c${hash % 8}`;
 }
 
-function isDirect(m) {
-  return m.from_agent !== m.to_agent && !BROADCAST.has(m.to_agent) && !BROADCAST.has(m.from_agent);
+function isGroupMessage(m) {
+  return GROUPS.has(m.to_agent) || !AGENT_ID.test(m.to_agent) || m.from_agent === m.to_agent;
 }
 
-function pairKey(a, b) {
-  return JSON.stringify([a, b].sort());
-}
-
-function chatHref(key) {
-  const [a, b] = JSON.parse(key);
-  return `#chat/${encodeURIComponent(a)}/${encodeURIComponent(b)}`;
-}
-
-function conversations() {
-  const pairs = new Map();
-  for (const m of state.messages) {
-    if (!isDirect(m)) continue;
-    const key = pairKey(m.from_agent, m.to_agent);
-    const pair = pairs.get(key) ?? { key, count: 0, last: m };
-    pair.count += 1;
-    pair.last = m;
-    pairs.set(key, pair);
+function conversationOf(m) {
+  if (isGroupMessage(m)) {
+    return {
+      key: `group/${encodeURIComponent(m.to_agent)}`,
+      kind: "group",
+      title: `Grupo ${m.to_agent}`,
+      initials: "#",
+      color: colorOf(`group:${m.to_agent}`),
+    };
   }
-  return [...pairs.values()].sort(
-    (x, y) => y.last.created_at.localeCompare(x.last.created_at) || y.last.id - x.last.id,
-  );
+  const [left, right] = [m.from_agent, m.to_agent].sort();
+  return {
+    key: `chat/${encodeURIComponent(left)}/${encodeURIComponent(right)}`,
+    kind: "direct",
+    title: `${left} ↔ ${right}`,
+    left,
+    right,
+    initials: `${left[0]}${right[0]}`.toUpperCase(),
+    color: colorOf(`${left}|${right}`),
+  };
 }
 
-/** Devolve null fora do chat; no chat, a chave do par escolhido ou "" se não houver. */
-function currentChat(pairs) {
-  const hash = location.hash;
-  if (hash !== "#chat" && !hash.startsWith("#chat/")) return null;
-  const parts = hash.split("/");
-  if (parts.length === 3) {
-    try {
-      const key = pairKey(decodeURIComponent(parts[1]), decodeURIComponent(parts[2]));
-      if (pairs.some((p) => p.key === key)) return key;
-    } catch {
-      // Endereço malformado: cai na conversa padrão.
+function allConversation() {
+  return { key: "all", kind: "all", title: "Todas as mensagens", initials: "≡", color: "c0" };
+}
+
+function issueConversation(n) {
+  return { key: `issue/${n}`, kind: "issue", title: `Issue #${n}`, initials: "#", color: colorOf(`issue:${n}`), issue: n };
+}
+
+function groupConversations(messages) {
+  const map = new Map();
+  for (const m of messages) {
+    const conv = conversationOf(m);
+    let entry = map.get(conv.key);
+    if (!entry) {
+      entry = { ...conv, messages: [] };
+      map.set(conv.key, entry);
     }
+    entry.messages.push(m);
   }
-  if (pairs.some((p) => p.key === lastChat)) return lastChat;
-  return pairs[0]?.key ?? "";
+  return map;
+}
+
+function byRecency(a, b) {
+  const x = a.messages.at(-1);
+  const y = b.messages.at(-1);
+  return y.created_at.localeCompare(x.created_at) || y.id - x.id;
 }
 
 function setOptions(select, options) {
@@ -151,53 +172,30 @@ function setOptions(select, options) {
   if (options.some(([value]) => value === previous)) select.value = previous;
 }
 
-function issueCounts() {
-  const counts = new Map();
-  for (const m of state.messages) {
-    if (m.issue_number !== null) counts.set(m.issue_number, (counts.get(m.issue_number) ?? 0) + 1);
-  }
-  return [...counts].sort((a, b) => b[0] - a[0]);
-}
-
 function updateFilters() {
-  const issues = issueCounts();
-  const issueOptions = [["", "Todas as issues"], ...issues.map(([n]) => [String(n), `Issue #${n}`])];
-  if (state.messages.some((m) => m.issue_number === null)) issueOptions.push(["none", "Sem issue"]);
-  setOptions($("filter-issue"), issueOptions);
-
+  const issues = new Set();
   const agents = new Set();
   const types = new Set();
+  let withoutIssue = false;
   for (const m of state.messages) {
+    if (m.issue_number === null) withoutIssue = true;
+    else issues.add(m.issue_number);
     agents.add(m.from_agent);
     agents.add(m.to_agent);
     types.add(m.message_type);
   }
-  setOptions($("filter-agent"), [
-    ["", "Todos os agentes"],
-    ...[...agents].sort().map((a) => [a, a]),
-  ]);
-  setOptions($("filter-type"), [
-    ["", "Todos os tipos"],
-    ...[...types].sort().map((t) => [t, typeLabel(t)]),
-  ]);
-
-  const links = $("issue-links");
-  const signature = JSON.stringify(issues);
-  if (links.dataset.signature !== signature) {
-    links.replaceChildren(
-      ...issues.map(([n, count]) =>
-        el("a", { class: "chip", href: `#issue/${n}` }, `Issue #${n} `, el("span", { text: `(${count})` })),
-      ),
-    );
-    links.dataset.signature = signature;
-  }
-  $("issues").hidden = issues.length === 0;
+  const issueOptions = [["", "Todas"], ...[...issues].sort((a, b) => b - a).map((n) => [String(n), `#${n}`])];
+  if (withoutIssue) issueOptions.push(["none", "Sem issue"]);
+  setOptions($("filter-issue"), issueOptions);
+  setOptions($("filter-agent"), [["", "Todos"], ...[...agents].sort().map((a) => [a, a])]);
+  setOptions($("filter-type"), [["", "Todos"], ...[...types].sort().map((t) => [t, typeLabel(t)])]);
 }
 
 function filteredMessages() {
   const issue = $("filter-issue").value;
   const agent = $("filter-agent").value;
   const type = $("filter-type").value;
+  $("clear-filters").hidden = !(issue || agent || type);
   return state.messages.filter((m) => {
     if (issue === "none" && m.issue_number !== null) return false;
     if (issue && issue !== "none" && String(m.issue_number) !== issue) return false;
@@ -207,82 +205,90 @@ function filteredMessages() {
   });
 }
 
-function messageNode(m) {
-  const signature = JSON.stringify(m);
-  const cached = nodes.get(m.id);
-  if (cached?.signature === signature) return cached.node;
-
-  const issue =
-    m.issue_number === null
-      ? el("span", { class: "issue none", text: "Sem issue" })
-      : el("a", {
-          class: "issue",
-          href: `#issue/${m.issue_number}`,
-          title: "Abrir a thread desta issue",
-          text: `Issue #${m.issue_number}`,
-        });
-
-  const acks = el("div", { class: "acks" });
-  if (m.acks.length === 0) {
-    acks.textContent = "Nenhum agente confirmou a leitura";
-  } else {
-    acks.append(
-      "Leitura confirmada por:",
-      ...m.acks.map((a) =>
-        el("span", {
-          class: "ack",
-          title: `Confirmada em ${formatDate(a.read_at)}`,
-          text: `✓ ${a.agent_id} · ${formatDate(a.read_at)}`,
-        }),
-      ),
-    );
-  }
-
-  const node = el(
-    "li",
-    { class: state.newIds.has(m.id) ? "message new" : "message", "data-id": String(m.id) },
-    el(
-      "div",
-      { class: "meta" },
-      el("span", { class: "id", title: "ID da mensagem", text: `#${m.id}` }),
-      el(
-        "span",
-        { class: "route" },
-        el("span", { title: "Remetente", text: m.from_agent }),
-        el("span", { class: "arrow", "aria-label": "para", text: " → " }),
-        el("span", { title: "Destinatário", text: m.to_agent }),
-      ),
-      el("span", { class: `type type-${m.message_type}`, text: typeLabel(m.message_type) }),
-      issue,
-      timeEl(m.created_at),
-    ),
-    el("p", { class: "content", text: m.content }),
-    acks,
-  );
-  nodes.set(m.id, { signature, node });
-  return node;
+function syncChildren(list, wanted) {
+  wanted.forEach((node, index) => {
+    if (list.children[index] !== node) list.insertBefore(node, list.children[index] ?? null);
+  });
+  while (list.children.length > wanted.length) list.lastElementChild.remove();
 }
 
-function bubbleNode(m, left) {
+function itemNode(conv, active) {
+  const last = conv.messages.at(-1);
+  const signature = JSON.stringify([last.id, last.content, conv.messages.length, formatShort(last.created_at)]);
+  let cached = items.get(conv.key);
+  if (cached?.signature !== signature) {
+    const preview = conv.kind === "all" ? `${last.from_agent} → ${last.to_agent}: ` : `${last.from_agent}: `;
+    const link = el(
+      "a",
+      { class: "conv", href: `#${conv.key}`, "data-key": conv.key, "data-kind": conv.kind },
+      el("span", { class: `avatar ${conv.color}`, "aria-hidden": "true", text: conv.initials }),
+      el(
+        "span",
+        { class: "conv-body" },
+        el(
+          "span",
+          { class: "conv-top" },
+          el("span", { class: "conv-name", text: conv.title }),
+          timeEl(last.created_at, true),
+        ),
+        el(
+          "span",
+          { class: "conv-bottom" },
+          el("span", { class: "conv-preview", text: preview + last.content.replace(/\s+/g, " ") }),
+          el("span", {
+            class: "conv-count",
+            title: plural(conv.messages.length, "mensagem", "mensagens"),
+            text: String(conv.messages.length),
+          }),
+        ),
+      ),
+    );
+    const node = el("li", {}, link);
+    const hadFocus = cached?.node.contains(document.activeElement);
+    cached = { signature, node, link };
+    items.set(conv.key, cached);
+    if (hadFocus) queueMicrotask(() => link.focus({ preventScroll: true }));
+  }
+  if (active) cached.link.setAttribute("aria-current", "page");
+  else cached.link.removeAttribute("aria-current");
+  return cached.node;
+}
+
+function readStatus(m, direct) {
+  if (direct) {
+    const ack = m.acks.find((a) => a.agent_id === m.to_agent);
+    return ack
+      ? el("span", {
+          class: "read yes",
+          title: `Lida por ${m.to_agent} em ${formatDate(ack.read_at)}`,
+          text: `✓✓ Lida por ${m.to_agent}`,
+        })
+      : el("span", { class: "read", text: `Ainda não lida por ${m.to_agent}` });
+  }
+  if (m.acks.length === 0) return el("span", { class: "read", text: "Ninguém confirmou a leitura" });
+  return el("span", {
+    class: "read yes",
+    title: m.acks.map((a) => `${a.agent_id}: ${formatDate(a.read_at)}`).join("\n"),
+    text: `✓✓ Lida por ${m.acks.map((a) => a.agent_id).join(", ")}`,
+  });
+}
+
+function bubbleNode(m, conv) {
+  const cacheKey = `${conv.kind}:${m.id}`;
   const signature = JSON.stringify(m);
-  const cached = bubbles.get(m.id);
+  const cached = bubbles.get(cacheKey);
   if (cached?.signature === signature) return cached.node;
 
-  const ack = m.acks.find((a) => a.agent_id === m.to_agent);
-  const read = ack
-    ? el("span", {
-        class: "read yes",
-        title: `Lida por ${m.to_agent} em ${formatDate(ack.read_at)}`,
-        text: `✓✓ Lida por ${m.to_agent}`,
-      })
-    : el("span", { class: "read", text: `Ainda não lida por ${m.to_agent}` });
+  const direct = !isGroupMessage(m);
+  const showRoute = conv.kind === "all" || conv.kind === "issue";
+  const side = conv.kind === "direct" && m.from_agent === conv.right ? "right" : "left";
 
   const tags = el(
     "div",
     { class: "bubble-tags" },
     el("span", { class: `type type-${m.message_type}`, text: typeLabel(m.message_type) }),
   );
-  if (m.issue_number !== null) {
+  if (m.issue_number !== null && conv.kind !== "issue") {
     tags.append(
       el("a", {
         class: "issue",
@@ -293,7 +299,6 @@ function bubbleNode(m, left) {
     );
   }
 
-  const side = m.from_agent === left ? "left" : "right";
   const node = el(
     "li",
     {
@@ -302,146 +307,124 @@ function bubbleNode(m, left) {
       "data-from": m.from_agent,
       "data-to": m.to_agent,
     },
-    el("span", { class: "bubble-from", text: m.from_agent }),
+    el(
+      "div",
+      { class: "bubble-head" },
+      el("span", {
+        class: `bubble-from ${colorOf(m.from_agent)}`,
+        text: showRoute ? `${m.from_agent} → ${m.to_agent}` : m.from_agent,
+      }),
+      el("span", { class: "id", title: "ID da mensagem", text: `#${m.id}` }),
+    ),
     tags,
     el("p", { class: "content", text: m.content }),
-    el("div", { class: "bubble-foot" }, timeEl(m.created_at), read),
+    el("div", { class: "bubble-foot" }, timeEl(m.created_at), readStatus(m, direct)),
   );
-  bubbles.set(m.id, { signature, node });
+  bubbles.set(cacheKey, { signature, node, id: m.id });
   return node;
 }
 
-function renderChat(pairs, key) {
-  const select = $("chat-select");
-  setOptions(
-    select,
-    pairs.map((p) => {
-      const [a, b] = JSON.parse(p.key);
-      return [p.key, `${a} ↔ ${b} (${plural(p.count, "mensagem", "mensagens")})`];
-    }),
-  );
-  $("chat-view").querySelector(".chat-picker").hidden = !key;
-  $("chat-window").hidden = !key;
-  if (!key) {
-    syncChildren($("chat-log"), []);
-    return;
+function currentRoute(all) {
+  const hash = location.hash.slice(1);
+  if (!hash) return null;
+  if (hash === "all") return allConversation();
+  const issue = /^issue\/(-?\d+)$/.exec(hash);
+  if (issue) return issueConversation(Number(issue[1]));
+  const parts = hash.split("/");
+  if (parts[0] === "chat" && parts.length === 3) {
+    try {
+      const [a, b] = [decodeURIComponent(parts[1]), decodeURIComponent(parts[2])].sort();
+      return all.get(`chat/${encodeURIComponent(a)}/${encodeURIComponent(b)}`) ?? null;
+    } catch {
+      return null;
+    }
+  }
+  return all.get(hash) ?? null;
+}
+
+function renderChat(conv, messages) {
+  $("chat-title").textContent = conv.title;
+  const avatar = $("chat-avatar");
+  avatar.className = `avatar ${conv.color}`;
+  avatar.textContent = conv.initials;
+
+  const kind = { direct: "Conversa 1:1", group: "Conversa em grupo", all: "Histórico completo", issue: "Thread da issue" }[conv.kind];
+  let subtitle = `${kind} · ${plural(messages.length, "mensagem", "mensagens")}`;
+  if (conv.kind === "group" || conv.kind === "issue") {
+    const senders = [...new Set(messages.map((m) => m.from_agent))].sort();
+    if (senders.length) subtitle += ` · ${senders.join(", ")}`;
+  }
+  $("chat-subtitle").textContent = subtitle;
+
+  $("chat-sides").hidden = conv.kind !== "direct";
+  if (conv.kind === "direct") {
+    $("chat-left").textContent = conv.left;
+    $("chat-right").textContent = conv.right;
   }
 
-  select.value = key;
-  lastChat = key;
-  $("view-chat").setAttribute("href", chatHref(key));
-  const [left, right] = JSON.parse(key);
-  const messages = state.messages.filter((m) => isDirect(m) && pairKey(m.from_agent, m.to_agent) === key);
-
-  $("chat-title").textContent = `${left} ↔ ${right}`;
-  $("chat-count").textContent = plural(messages.length, "mensagem", "mensagens");
-  $("chat-left").textContent = left;
-  $("chat-right").textContent = right;
+  const back = $("back");
+  const toPrevious = conv.kind === "issue" && state.previousHash;
+  back.setAttribute("href", toPrevious ? `#${state.previousHash}` : "#");
+  back.setAttribute("aria-label", toPrevious ? "Voltar para a conversa anterior" : "Voltar para a lista de conversas");
+  back.classList.toggle("always", Boolean(toPrevious));
 
   const log = $("chat-log");
-  const switched = log.dataset.pair !== key;
+  const viewKey = [conv.key, $("filter-issue").value, $("filter-agent").value, $("filter-type").value].join("|");
+  const switched = log.dataset.view !== viewKey;
   const nearBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
   const grew = messages.length > log.children.length;
-  log.dataset.pair = key;
-  syncChildren(log, messages.map((m) => bubbleNode(m, left)));
+  log.dataset.view = viewKey;
+  log.dataset.key = conv.key;
+  $("chat-none").hidden = messages.length > 0;
+  syncChildren(log, messages.map((m) => bubbleNode(m, conv)));
   if (switched || (grew && nearBottom)) log.scrollTop = log.scrollHeight;
-}
-
-function renderList(messages) {
-  syncChildren($("messages"), messages.map(messageNode));
-}
-
-function syncChildren(list, wanted) {
-  wanted.forEach((node, index) => {
-    if (list.children[index] !== node) list.insertBefore(node, list.children[index] ?? null);
-  });
-  while (list.children.length > wanted.length) list.lastElementChild.remove();
-}
-
-function showEmpty(title, text) {
-  $("empty").hidden = false;
-  $("empty-title").textContent = title;
-  $("empty-text").textContent = text;
-}
-
-function renderThread(issue, messages) {
-  $("thread-title").textContent = `Thread da issue #${issue}`;
-  const meta = $("thread-meta");
-  if (messages.length === 0) {
-    meta.replaceChildren();
-    return;
-  }
-  const participants = [...new Set(messages.flatMap((m) => [m.from_agent, m.to_agent]))];
-  const acked = messages.filter((m) => m.acks.length > 0).length;
-  const items = [
-    ["Mensagens", String(messages.length)],
-    ["Participantes", participants.join(", ")],
-    ["Início", formatDate(messages[0].created_at)],
-    ["Última atividade", formatDate(messages.at(-1).created_at)],
-    ["Com leitura confirmada", `${acked} de ${messages.length}`],
-  ];
-  meta.replaceChildren(
-    ...items.map(([label, value]) => el("div", {}, el("dt", { text: label }), el("dd", { text: value }))),
-  );
 }
 
 function render() {
   if (!state.loaded) return;
-  const thread = currentThread();
   const hasMessages = state.messages.length > 0;
-  const pairs = conversations();
-  const chat = currentChat(pairs);
-  const inChat = chat !== null;
-
   $("db-path").textContent = `Banco: ${state.dbPath}`;
-  $("views").hidden = !hasMessages;
-  for (const [id, active] of [["view-list", !inChat], ["view-chat", inChat]]) {
-    if (active) $(id).setAttribute("aria-current", "page");
-    else $(id).removeAttribute("aria-current");
-  }
-  if (!inChat) delete $("chat-log").dataset.pair;
-  $("chat-view").hidden = !inChat || !hasMessages;
-  $("messages").hidden = inChat;
-  $("list-view").hidden = inChat || thread !== null || !hasMessages;
-  $("thread-view").hidden = thread === null;
-  $("messages").classList.toggle("in-thread", thread !== null);
-  $("empty").hidden = true;
-  document.title = thread === null ? "Mensagens dos agentes" : `Issue #${thread} · Mensagens dos agentes`;
+  $("app").hidden = !hasMessages;
+  $("empty").hidden = hasMessages;
 
-  if (inChat && hasMessages) {
-    renderChat(pairs, chat);
-    if (chat) {
-      document.title = `${$("chat-title").textContent} · Chat 1:1`;
+  if (!hasMessages) {
+    document.title = "Mensagens dos agentes";
+    if (state.status === "missing") {
+      $("empty-title").textContent = "Banco de dados não encontrado";
+      $("empty-text").textContent = `Ainda não existe um banco em ${state.dbPath}. As mensagens aparecem aqui assim que ele for criado.`;
     } else {
-      showEmpty("Nenhuma conversa 1:1 ainda", "As conversas aparecem aqui quando um agente escrever diretamente para outro.");
+      $("empty-title").textContent = "Nenhuma mensagem ainda";
+      $("empty-text").textContent = "Quando os agentes começarem a conversar, as mensagens aparecem aqui automaticamente.";
     }
     return;
   }
 
-  let visible;
-  if (thread !== null) {
-    visible = state.messages.filter((m) => m.issue_number === thread);
-    renderThread(thread, visible);
-  } else {
-    visible = filteredMessages();
-    $("list-head").hidden = visible.length === 0;
-    $("count").textContent =
-      visible.length === state.messages.length
-        ? `${plural(visible.length, "mensagem", "mensagens")}, da mais antiga para a mais recente`
-        : `${visible.length} de ${plural(state.messages.length, "mensagem", "mensagens")}`;
+  const visible = filteredMessages();
+  const all = groupConversations(state.messages);
+  const shown = groupConversations(visible);
+  const route = currentRoute(all);
+
+  const entries = [...shown.values()].sort(byRecency);
+  if (visible.length) entries.unshift({ ...allConversation(), messages: visible });
+  for (const key of items.keys()) if (key !== "all" && !all.has(key)) items.delete(key);
+  syncChildren($("conv-list"), entries.map((c) => itemNode(c, c.key === route?.key)));
+  $("sidebar-empty").hidden = entries.length > 0;
+
+  $("app").classList.toggle("open", route !== null);
+  $("pane-empty").hidden = route !== null;
+  $("chat").hidden = route === null;
+  if (!route) {
+    delete $("chat-log").dataset.view;
+    document.title = "Mensagens dos agentes";
+    return;
   }
 
-  if (state.status === "missing") {
-    showEmpty("Banco de dados não encontrado", `Ainda não existe um banco em ${state.dbPath}. As mensagens aparecem aqui assim que ele for criado.`);
-  } else if (!hasMessages) {
-    showEmpty("Nenhuma mensagem ainda", "Quando os agentes começarem a conversar, as mensagens aparecem aqui automaticamente.");
-  } else if (visible.length === 0 && thread !== null) {
-    showEmpty("Thread vazia", `Não há mensagens para a issue #${thread}.`);
-  } else if (visible.length === 0) {
-    showEmpty("Nenhum resultado", "Nenhuma mensagem corresponde aos filtros escolhidos.");
-  }
-
-  renderList(visible);
+  let messages;
+  if (route.kind === "all") messages = visible;
+  else if (route.kind === "issue") messages = state.messages.filter((m) => m.issue_number === route.issue);
+  else messages = shown.get(route.key)?.messages ?? [];
+  document.title = `${route.title} · Mensagens dos agentes`;
+  renderChat(route, messages);
 }
 
 function renderStatus() {
@@ -476,17 +459,12 @@ async function refresh() {
           state.newIds.add(id);
           setTimeout(() => {
             state.newIds.delete(id);
-            nodes.get(id)?.node.classList.remove("new");
-            bubbles.get(id)?.node.classList.remove("new");
+            for (const b of bubbles.values()) if (b.id === id) b.node.classList.remove("new");
           }, 8000);
         }
       }
       state.knownIds = ids;
-      for (const id of nodes.keys()) if (!ids.has(id)) nodes.delete(id);
-      for (const id of bubbles.keys()) if (!ids.has(id)) bubbles.delete(id);
-
-      const nearBottom = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 80;
-      const grew = state.loaded && data.messages.length > state.messages.length;
+      for (const [key, b] of bubbles) if (!ids.has(b.id)) bubbles.delete(key);
 
       state.loaded = true;
       state.status = data.status;
@@ -495,9 +473,6 @@ async function refresh() {
       state.etag = response.headers.get("ETag");
       updateFilters();
       render();
-      if (grew && nearBottom && state.messages.length > 1 && $("chat-view").hidden) {
-        window.scrollTo({ top: document.documentElement.scrollHeight });
-      }
     }
     state.failed = false;
     state.lastUpdate = new Date();
@@ -529,23 +504,22 @@ $("clear-filters").addEventListener("click", () => {
   render();
 });
 $("jump-latest").addEventListener("click", () => {
-  $("messages").lastElementChild?.scrollIntoView({ behavior: "smooth", block: "end" });
+  const log = $("chat-log");
+  log.scrollTo({ top: log.scrollHeight, behavior: "smooth" });
 });
 $("toggle-live").addEventListener("click", () => {
   state.live = !state.live;
-  const button = $("toggle-live");
-  button.textContent = state.live ? "Pausar" : "Retomar";
+  $("toggle-live").textContent = state.live ? "Pausar" : "Retomar";
   renderStatus();
   if (state.live) refresh().then(schedule);
   else clearTimeout(state.timer);
 });
-$("chat-select").addEventListener("change", (event) => {
-  location.hash = chatHref(event.target.value);
-});
-window.addEventListener("hashchange", () => {
+window.addEventListener("hashchange", (event) => {
+  const from = new URL(event.oldURL).hash.slice(1);
+  if (location.hash.startsWith("#issue/") && !from.startsWith("issue/")) state.previousHash = from;
   render();
-  window.scrollTo(0, 0);
-  if (currentThread() !== null) $("thread-title").focus({ preventScroll: true });
+  if (!$("chat").hidden) $("chat-title").focus({ preventScroll: true });
+  else items.get(from)?.link.focus({ preventScroll: true });
 });
 
 refresh().then(schedule);

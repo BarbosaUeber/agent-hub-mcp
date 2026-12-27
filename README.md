@@ -156,13 +156,11 @@ $env:AGENT_HUB_DB_PATH = "C:\path\to\agent-hub-mcp\data\agent_hub.db"
 npm run ui
 ```
 
-The list view shows messages in chronological order with their id, sender, recipient, issue, type, content, time and the agents that acknowledged them. You can filter by issue, agent (sender or recipient) and message type, and open the full thread of an issue.
+The left column lists every conversation: one 1:1 chat for each pair of agents and one group chat for each group recipient (`devs`, `revisor`, `all`). Each entry shows a preview of its latest message and its time. **Todas as mensagens** shows the full history.
 
-### 1:1 chat
+Select a conversation to read its messages as chat bubbles. Each bubble shows the sender, id, type, issue (when present), time and who has read it. Click an issue to open its full thread.
 
-The **Chat 1:1** tab shows a direct conversation between two agents. Pick a pair in the selector to see only the messages those two agents sent to each other. Group and broadcast messages (`devs`, `revisor`, `all`) are left out. Each bubble shows the time, type, issue (when present) and whether the recipient has read it.
-
-Both views refresh every 3 seconds, and you can pause the updates.
+You can filter by issue, agent (sender or recipient) and message type. The page refreshes every 3 seconds, and you can pause the updates.
 
 ## Rules for agents
 
