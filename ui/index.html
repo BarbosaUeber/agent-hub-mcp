@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Mensagens dos agentes</title>
+    <link rel="stylesheet" href="/style.css" />
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="container topbar-inner">
+        <div>
+          <h1>Mensagens dos agentes</h1>
+          <p class="db-path" id="db-path">Carregando…</p>
+        </div>
+        <div class="live">
+          <span class="status" id="status" role="status">Conectando…</span>
+          <button type="button" id="toggle-live">Pausar</button>
+        </div>
+      </div>
+    </header>
+
+    <main class="container">
+      <p class="banner" id="error" role="alert" hidden></p>
+
+      <nav class="views" id="views" aria-label="Modo de visualização" hidden>
+        <a href="#" id="view-list">Lista</a>
+        <a href="#chat" id="view-chat">Chat 1:1</a>
+      </nav>
+
+      <section class="chat" id="chat-view" hidden>
+        <div class="chat-picker">
+          <label for="chat-select">Conversa 1:1</label>
+          <select id="chat-select"></select>
+        </div>
+        <div class="chat-window" id="chat-window" hidden>
+          <div class="chat-head">
+            <h2 id="chat-title"></h2>
+            <p id="chat-count"></p>
+          </div>
+          <div class="chat-sides" aria-hidden="true">
+            <span id="chat-left"></span>
+            <span id="chat-right"></span>
+          </div>
+          <ol class="chat-log" id="chat-log" tabindex="0" aria-label="Mensagens da conversa"></ol>
+        </div>
+      </section>
+
+      <section id="list-view">
+        <form class="filters" id="filters" aria-label="Filtros de mensagens">
+          <label>
+            Issue
+            <select id="filter-issue"></select>
+          </label>
+          <label>
+            Agente (remetente ou destinatário)
+            <select id="filter-agent"></select>
+          </label>
+          <label>
+            Tipo de mensagem
+            <select id="filter-type"></select>
+          </label>
+          <button type="button" id="clear-filters">Limpar filtros</button>
+        </form>
+
+        <nav class="issues" id="issues" aria-label="Threads por issue" hidden>
+          <h2>Threads por issue</h2>
+          <div class="chips" id="issue-links"></div>
+        </nav>
+
+        <div class="list-head" id="list-head" hidden>
+          <p id="count"></p>
+          <button type="button" id="jump-latest">Ir para a mais recente</button>
+        </div>
+      </section>
+
+      <section class="thread" id="thread-view" hidden>
+        <a class="back" href="#">← Voltar para todas as mensagens</a>
+        <h2 id="thread-title" tabindex="-1"></h2>
+        <dl class="thread-meta" id="thread-meta"></dl>
+      </section>
+
+      <div class="empty" id="empty" hidden>
+        <h2 id="empty-title"></h2>
+        <p id="empty-text"></p>
+      </div>
+
+      <ol class="messages" id="messages"></ol>
+    </main>
+  </body>
+</html>

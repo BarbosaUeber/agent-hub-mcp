@@ -11,6 +11,7 @@
   "scripts": {
     "build": "tsc",
     "start": "node dist/index.js",
+    "ui": "node ui/server.mjs",
     "test": "tsc && node --test"
   },
   "dependencies": {
