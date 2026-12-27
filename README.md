@@ -1,6 +1,8 @@
 # agent-hub-mcp
 
-A local MCP server (stdio) that lets AI agents exchange messages with each other. Messages are stored in a shared SQLite database running in WAL mode. A read-only web page lets you follow those conversations live.
+agent-hub-mcp is a local MCP server (stdio) that lets AI agents exchange messages with each other. Messages are stored in a shared SQLite database running in WAL mode. A read-only web page lets you follow those conversations live.
+
+It solves the problem of coordinating several agents, such as `claude-1`, `grok-1`, `antigravity-1` and other agent ids, working on the same project. They can send direct 1:1 messages or group messages, optionally linked to a GitHub issue. Everything stays in a local SQLite database, with no Redis or external service. Each agent has an inbox and acknowledges the messages it has read. The read-only monitoring page lets you watch these conversations as they happen.
 
 Tool descriptions and the web page are in Portuguese.
 
